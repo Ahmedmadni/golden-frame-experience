@@ -4,7 +4,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import type { Database } from "@/integrations/supabase/types";
 
-const SIGN_EXPIRY = 60 * 60 * 24 * 7; // 7 days
+import { withSignedUrls } from "./gallery-urls";
 
 function serverClient() {
   return createClient<Database>(
@@ -23,18 +23,6 @@ async function isAdmin(supabase: SupabaseClient, userId: string): Promise<boolea
     .maybeSingle();
   if (error) throw new Error(error.message);
   return !!data;
-}
-
-async function withSignedUrls<T extends { image_path: string }>(
-  client: ReturnType<typeof serverClient>,
-  rows: T[],
-): Promise<Array<T & { signedUrl: string | null }>> {
-  if (rows.length === 0) return [];
-  const paths = rows.map((r) => r.image_path);
-  const { data, error } = await client.storage.from("gallery").createSignedUrls(paths, SIGN_EXPIRY);
-  if (error) throw new Error(error.message);
-  const urlByPath = new Map(data?.map((d) => [d.path ?? "", d.signedUrl]) ?? []);
-  return rows.map((r) => ({ ...r, signedUrl: urlByPath.get(r.image_path) ?? null }));
 }
 
 // ---------- Public ----------
@@ -61,7 +49,8 @@ export const adminListGallery = createServerFn({ method: "GET" })
       .order("sort_order", { ascending: true })
       .order("created_at", { ascending: false });
     if (error) throw new Error(error.message);
-    return withSignedUrls(serverClient(), data ?? []);
+    // Preserve the authenticated admin's storage permissions for unpublished previews.
+    return withSignedUrls(context.supabase, data ?? []);
   });
 
 // ---------- Admin: signed upload URL ----------
@@ -116,16 +105,25 @@ export const updateGalleryItem = createServerFn({ method: "POST" })
     return { ok: true };
   });
 
-const DeleteSchema = z.object({ id: z.string().uuid(), image_path: z.string() });
+const DeleteSchema = z.object({ id: z.string().uuid() });
 
 export const deleteGalleryItem = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) => DeleteSchema.parse(d))
   .handler(async ({ context, data }) => {
     if (!(await isAdmin(context.supabase, context.userId))) throw new Error("Forbidden");
-    await context.supabase.storage.from("gallery").remove([data.image_path]);
-    const { error } = await context.supabase.from("gallery_items").delete().eq("id", data.id);
+    // Resolve the stored path under the authenticated role. Never delete a
+    // file path supplied by the client, and surface storage failures.
+    const { data: item, error: lookupError } = await context.supabase.from("gallery_items")
+      .select("image_path").eq("id", data.id).maybeSingle();
+    if (lookupError) throw new Error(lookupError.message);
+    if (!item) throw new Error("Gallery item not found. Refresh the gallery.");
+    const { error: storageError } = await context.supabase.storage.from("gallery").remove([item.image_path]);
+    if (storageError) throw new Error(storageError.message);
+    const { data: deleted, error } = await context.supabase.from("gallery_items").delete()
+      .eq("id", data.id).eq("image_path", item.image_path).select("id").maybeSingle();
     if (error) throw new Error(error.message);
+    if (!deleted) throw new Error("Gallery item changed. Refresh the gallery.");
     return { ok: true };
   });
 

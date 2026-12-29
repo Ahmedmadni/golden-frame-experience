@@ -1,0 +1,92 @@
+name: Studio site and access regressions
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  site:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      SUPABASE_URL: http://127.0.0.1:9
+      SUPABASE_PUBLISHABLE_KEY: sb_publishable_ci_local_only
+      VITE_SUPABASE_URL: http://127.0.0.1:9
+      VITE_SUPABASE_PUBLISHABLE_KEY: sb_publishable_ci_local_only
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.14"
+      - run: bun install --frozen-lockfile
+      - run: bun test tests/phase2-regressions.test.ts
+      - run: bun run build
+      - run: NITRO_PRESET=node-server bun run build
+      - name: Test actual built local routes with dummy-only Supabase configuration
+        run: |
+          HOST=127.0.0.1 PORT=4173 node .output/server/index.mjs > /tmp/studio-site.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; cat /tmp/studio-site.log' EXIT
+          for i in $(seq 1 40); do
+            if curl --fail --silent http://127.0.0.1:4173/ > /dev/null; then break; fi
+            sleep 2
+          done
+          for route in / /portfolio /book /pricing /poses; do
+            curl --fail --silent "http://127.0.0.1:4173$route" > /dev/null
+          done
+          curl --fail --silent http://127.0.0.1:4173/sitemap.xml -o /tmp/studio-sitemap.xml
+          curl --fail --silent http://127.0.0.1:4173/robots.txt -o /tmp/studio-robots.txt
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          root = 'http://127.0.0.1:4173'
+          locs = {el.text for el in ET.parse('/tmp/studio-sitemap.xml').findall('s:url/s:loc', {'s':'http://www.sitemaps.org/schemas/sitemap/0.9'})}
+          assert locs == {root + p for p in ['/', '/portfolio', '/book', '/pricing', '/poses']}, locs
+          robots = Path('/tmp/studio-robots.txt').read_text()
+          assert 'Sitemap: ' + root + '/sitemap.xml' in robots
+          assert 'Disallow: /my-bookings' in robots
+          print('Five real public routes and absolute crawler documents verified.')
+          PY
+  policies:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: studio_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d studio_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: fixture-only
+      PGDATABASE: studio_ci
+    steps:
+      - uses: actions/checkout@v4
+      - name: Replay migrations along Supabase and Drizzle lanes in disposable Postgres
+        run: |
+          psql -v ON_ERROR_STOP=1 -f tests/disposable-policy-fixture.sql
+          for migration in supabase/migrations/*.sql; do
+            psql -v ON_ERROR_STOP=1 -f "$migration"
+          done
+          psql -v ON_ERROR_STOP=1 -f tests/disposable-policy-check.sql
+          createdb studio_ci_drizzle
+          export PGDATABASE=studio_ci_drizzle
+          psql -v ON_ERROR_STOP=1 -f tests/disposable-policy-fixture.sql
+          for migration in supabase/migrations/202607*.sql; do
+            psql -v ON_ERROR_STOP=1 -f "$migration"
+          done
+          psql -v ON_ERROR_STOP=1 -f drizzle/migrations/0000_restrict_gallery_storage_read.sql
+          psql -v ON_ERROR_STOP=1 -f drizzle/migrations/0001_booking_pending_on_create.sql
+          psql -v ON_ERROR_STOP=1 -f tests/disposable-policy-check.sql

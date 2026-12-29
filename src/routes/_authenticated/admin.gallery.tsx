@@ -12,6 +12,8 @@ import {
 import { getMyRole } from "@/lib/bookings.functions";
 import { supabase } from "@/integrations/supabase/client";
 import { AdminNav } from "@/components/site/AdminNav";
+import { accountQueryKey } from "@/lib/account-query-keys";
+import { PrivateQueryError } from "@/components/site/PrivateQueryError";
 import { toast } from "sonner";
 import { Loader2, Trash2, Upload, Star, Eye, EyeOff } from "lucide-react";
 import { CATEGORIES } from "@/lib/site-data";
@@ -27,6 +29,7 @@ export const Route = createFileRoute("/_authenticated/admin/gallery")({
 });
 
 function GalleryAdmin() {
+  const { user } = Route.useRouteContext();
   const qc = useQueryClient();
   const roleFn = useServerFn(getMyRole);
   const listFn = useServerFn(adminListGallery);
@@ -35,10 +38,11 @@ function GalleryAdmin() {
   const updateFn = useServerFn(updateGalleryItem);
   const deleteFn = useServerFn(deleteGalleryItem);
 
-  const roleQ = useQuery({ queryKey: ["me-role"], queryFn: () => roleFn() });
+  const roleQ = useQuery({ queryKey: accountQueryKey(user.id, "role"), queryFn: () => roleFn(), gcTime: 0 });
   const listQ = useQuery({
-    queryKey: ["admin-gallery"],
+    queryKey: accountQueryKey(user.id, "gallery"),
     queryFn: () => listFn(),
+    gcTime: 0,
     enabled: roleQ.data?.isAdmin === true,
   });
 
@@ -53,7 +57,7 @@ function GalleryAdmin() {
   const [uploading, setUploading] = useState(false);
 
   const invalidate = () => {
-    qc.invalidateQueries({ queryKey: ["admin-gallery"] });
+    qc.invalidateQueries({ queryKey: accountQueryKey(user.id, "gallery") });
     qc.invalidateQueries({ queryKey: ["gallery"] });
   };
 
@@ -67,7 +71,7 @@ function GalleryAdmin() {
   });
 
   const deleteMut = useMutation({
-    mutationFn: (v: { id: string; image_path: string }) => deleteFn({ data: v }),
+    mutationFn: (v: { id: string }) => deleteFn({ data: v }),
     onSuccess: () => {
       invalidate();
       toast.success("Removed");
@@ -115,6 +119,10 @@ function GalleryAdmin() {
         <Loader2 className="h-6 w-6 animate-spin text-gold" />
       </div>
     );
+  }
+
+  if (roleQ.isError) {
+    return <div className="px-6 py-40"><PrivateQueryError title="Unable to verify access" onRetry={() => void roleQ.refetch()} /></div>;
   }
 
   if (!roleQ.data?.isAdmin) {
@@ -212,6 +220,8 @@ function GalleryAdmin() {
         <div className="grid place-items-center py-24">
           <Loader2 className="h-6 w-6 animate-spin text-gold" />
         </div>
+      ) : listQ.isError ? (
+        <PrivateQueryError title="Unable to load gallery" onRetry={() => void listQ.refetch()} />
       ) : items.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-border py-20 text-center text-muted-foreground">
           No images yet. Upload your first frame above.
@@ -261,7 +271,7 @@ function GalleryAdmin() {
                   <button
                     onClick={() => {
                       if (confirm("Delete this image?"))
-                        deleteMut.mutate({ id: g.id, image_path: g.image_path });
+                        deleteMut.mutate({ id: g.id });
                     }}
                     className="inline-flex items-center gap-1 rounded-full border border-red-500/40 px-3 py-1 text-[10px] uppercase tracking-widest text-red-400 hover:bg-red-500/10"
                   >

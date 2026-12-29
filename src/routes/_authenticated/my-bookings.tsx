@@ -4,6 +4,8 @@ import { useServerFn } from "@tanstack/react-start";
 import { listMyBookings } from "@/lib/gallery.functions";
 import { motion } from "framer-motion";
 import { Loader2 } from "lucide-react";
+import { accountQueryKey } from "@/lib/account-query-keys";
+import { PrivateQueryError } from "@/components/site/PrivateQueryError";
 
 export const Route = createFileRoute("/_authenticated/my-bookings")({
   component: MyBookings,
@@ -16,8 +18,9 @@ export const Route = createFileRoute("/_authenticated/my-bookings")({
 });
 
 function MyBookings() {
+  const { user } = Route.useRouteContext();
   const listFn = useServerFn(listMyBookings);
-  const q = useQuery({ queryKey: ["my-bookings"], queryFn: () => listFn() });
+  const q = useQuery({ queryKey: accountQueryKey(user.id, "my-bookings"), queryFn: () => listFn(), gcTime: 0 });
 
   return (
     <div className="mx-auto max-w-4xl px-6 pb-24 pt-32 md:px-10">
@@ -28,6 +31,8 @@ function MyBookings() {
         <div className="grid place-items-center py-24">
           <Loader2 className="h-6 w-6 animate-spin text-gold" />
         </div>
+      ) : q.isError ? (
+        <PrivateQueryError title="Unable to load your bookings" onRetry={() => void q.refetch()} />
       ) : (q.data ?? []).length === 0 ? (
         <div className="rounded-2xl border border-dashed border-border py-20 text-center">
           <p className="text-muted-foreground">You haven't submitted a booking yet.</p>

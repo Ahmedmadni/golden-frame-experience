@@ -1,4 +1,4 @@
-import { createFileRoute, useRouter } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { listBookings, updateBookingStatus, getMyRole } from "@/lib/bookings.functions";
@@ -6,6 +6,8 @@ import { motion } from "framer-motion";
 import { toast } from "sonner";
 import { CheckCircle2, Clock, XCircle, Star, Loader2 } from "lucide-react";
 import { AdminNav } from "@/components/site/AdminNav";
+import { accountQueryKey } from "@/lib/account-query-keys";
+import { PrivateQueryError } from "@/components/site/PrivateQueryError";
 
 export const Route = createFileRoute("/_authenticated/admin")({
   component: AdminPage,
@@ -21,23 +23,24 @@ type Status = "pending" | "accepted" | "completed" | "rejected" | "postponed";
 const STATUSES: Status[] = ["pending", "accepted", "completed", "postponed", "rejected"];
 
 function AdminPage() {
-  const router = useRouter();
+  const { user } = Route.useRouteContext();
   const qc = useQueryClient();
   const roleFn = useServerFn(getMyRole);
   const listFn = useServerFn(listBookings);
   const updateFn = useServerFn(updateBookingStatus);
 
-  const roleQ = useQuery({ queryKey: ["me-role"], queryFn: () => roleFn() });
+  const roleQ = useQuery({ queryKey: accountQueryKey(user.id, "role"), queryFn: () => roleFn(), gcTime: 0 });
   const bookingsQ = useQuery({
-    queryKey: ["bookings"],
+    queryKey: accountQueryKey(user.id, "bookings"),
     queryFn: () => listFn(),
+    gcTime: 0,
     enabled: roleQ.data?.isAdmin === true,
   });
 
   const mut = useMutation({
     mutationFn: (v: { id: string; status: Status }) => updateFn({ data: v }),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["bookings"] });
+      qc.invalidateQueries({ queryKey: accountQueryKey(user.id, "bookings") });
       toast.success("Booking updated");
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : "Failed"),
@@ -49,6 +52,10 @@ function AdminPage() {
         <Loader2 className="h-6 w-6 animate-spin text-gold" />
       </div>
     );
+  }
+
+  if (roleQ.isError) {
+    return <div className="px-6 py-40"><PrivateQueryError title="Unable to verify access" onRetry={() => void roleQ.refetch()} /></div>;
   }
 
   if (!roleQ.data?.isAdmin) {
@@ -67,6 +74,10 @@ function AdminPage() {
     );
   }
 
+  if (bookingsQ.isError) {
+    return <div className="px-6 py-40"><PrivateQueryError title="Unable to load bookings" onRetry={() => void bookingsQ.refetch()} /></div>;
+  }
+
   const bookings = bookingsQ.data ?? [];
   const counts = STATUSES.reduce<Record<Status, number>>(
     (acc, s) => ({ ...acc, [s]: bookings.filter((b) => b.status === s).length }),
@@ -81,7 +92,7 @@ function AdminPage() {
           <h1 className="font-display text-4xl md:text-5xl">Bookings</h1>
         </div>
         <button
-          onClick={() => router.invalidate()}
+          onClick={() => void bookingsQ.refetch()}
           className="rounded-full border border-border px-4 py-2 text-xs uppercase tracking-widest hover:border-gold"
         >
           Refresh
